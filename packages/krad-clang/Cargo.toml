@@ -1,0 +1,9 @@
+[package]
+name = "krad-clang"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[lib]
+path = "src/lib.rs"
