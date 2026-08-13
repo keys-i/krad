@@ -1,0 +1,13 @@
+[package]
+name = "krad-libs"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
+[dependencies]
+krad-musl = { path = "../krad-musl" }
