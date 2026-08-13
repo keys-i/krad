@@ -1,0 +1,64 @@
+name: Checks
+
+on:
+  push:
+    branches: [bootstrap]
+  pull_request:
+    branches: [bootstrap]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.97.1 --profile minimal --component clippy,rustfmt --target wasm32v1-none
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace
+      - run: cargo build --locked --workspace --release
+      - name: Install SHA-verified WASI SDK
+        env:
+          URL: https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-33/wasi-sdk-33.0-x86_64-linux.tar.gz
+          SHA256: 0ba8b5bfaeb2adf3f29bab5841d76cf5318ab8e1642ea195f88baba1abd47bce
+        run: |
+          curl --fail --location --output "$RUNNER_TEMP/wasi-sdk.tar.gz" "$URL"
+          echo "$SHA256  $RUNNER_TEMP/wasi-sdk.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/wasi-sdk.tar.gz" -C "$RUNNER_TEMP"
+      - run: cargo run --locked --release -p krad-utils -- build "$RUNNER_TEMP/dist" "$RUNNER_TEMP/wasi-sdk-33.0-x86_64-linux/bin/clang++" --json
+      - name: Verify committed artifacts
+        run: |
+          for artifact in dist/*.wasm; do
+            cmp "$artifact" "$RUNNER_TEMP/dist/${artifact#dist/}"
+          done
+          node - <<'NODE'
+          const fs = require("node:fs");
+          const cases = [
+            ["krad-add.wasm", "krad_add", [20, 22], 42],
+            ["krad-clang.wasm", "krad_clang_abi", [], 1],
+            ["krad-libs.wasm", "krad_errno", [0, 4], 38],
+            ["krad-musl.wasm", "krad_memcmp", [0, 0, 0], 0],
+            ["krad-utils.wasm", "krad_wasm_version", [], 1],
+          ];
+          (async () => {
+            for (const [file, name, args, expected] of cases) {
+              const bytes = fs.readFileSync(`dist/${file}`);
+              const module = await WebAssembly.compile(bytes);
+              if (WebAssembly.Module.imports(module).length) throw new Error(`${file} has imports`);
+              const instance = await WebAssembly.instantiate(module);
+              if (instance.exports[name](...args) !== expected) throw new Error(`${file} failed`);
+            }
+          })().catch((error) => { console.error(error); process.exit(1); });
+          NODE
+          rejected="$(printf '\143\150\145\145\162\160')"
+          if grep -R -a -i --exclude-dir=.git --exclude-dir=target "$rejected" .; then exit 1; fi
+          if find . -path './.git' -prune -o -path './target' -prune -o -iname "*$rejected*" -print | grep -q .; then exit 1; fi
